@@ -1,8 +1,6 @@
 node_modules/
 .env
 logs/
-sessions/*.json
-!.sessions/.gitkeep
-!.sessions/README.md
+storage/
 .DS_Store
 *.log

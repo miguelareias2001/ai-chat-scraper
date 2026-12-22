@@ -1,7 +1,7 @@
 /**
  * Delay before a retry: exponential backoff with full jitter.
  *
- * Grok rate-limits per IP, so retrying straight away mostly hits the same
+ * Chat sites rate-limit per IP, so retrying straight away mostly hits the same
  * limit. Full jitter (a random delay between 0 and the exponential cap)
  * also keeps concurrent pages from retrying in lockstep.
  *

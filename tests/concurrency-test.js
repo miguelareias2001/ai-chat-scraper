@@ -1,6 +1,8 @@
 import axios from 'axios';
 
-const API_URL = 'http://localhost:3000/api/v1/scrape/grok';
+// Usage: node tests/concurrency-test.js [chatgpt|gemini|grok]
+const PROVIDER = process.argv[2] ?? 'chatgpt';
+const API_URL = `http://localhost:${process.env.PORT ?? 3000}/api/v1/scrape/${PROVIDER}`;
 
 // Send 3 requests concurrently
 const PROMPTS = [
@@ -19,7 +21,7 @@ async function testConcurrency() {
   const promises = PROMPTS.map((prompt, i) =>
     axios.post(API_URL, { prompts: [prompt] }, { timeout: 300000 })
       .then(response => ({ success: true, index: i, prompt, data: response.data }))
-      .catch(error => ({ success: false, index: i, prompt, error: error.message }))
+      .catch(error => ({ success: false, index: i, prompt, error: error.response?.data?.results?.[0]?.error ?? error.message }))
   );
 
   const results = await Promise.all(promises);

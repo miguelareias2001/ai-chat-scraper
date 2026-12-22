@@ -1,7 +1,9 @@
 import axios from 'axios';
 import fs from 'fs';
 
-const API_URL = 'http://localhost:3000/api/v1/scrape/grok';
+// Usage: node tests/load-test.js [chatgpt|gemini|grok]
+const PROVIDER = process.argv[2] ?? 'chatgpt';
+const API_URL = `http://localhost:${process.env.PORT ?? 3000}/api/v1/scrape/${PROVIDER}`;
 
 const CONFIG = {
   totalPrompts: 1000,
@@ -57,6 +59,8 @@ async function scrapeBatch(prompts, batchNumber) {
       success: true,
       results: response.data.results,
       count: response.data.results.length,
+      succeeded: response.data.succeeded,
+      failed: response.data.failed,
       duration
     };
   } catch (error) {
@@ -137,7 +141,7 @@ function printFinalReport() {
  */
 async function runLoadTest() {
   console.log('='.repeat(70));
-  console.log(`GROK SCRAPER LOAD TEST - ${CONFIG.totalPrompts} PROMPTS`);
+  console.log(`${PROVIDER.toUpperCase()} LOAD TEST - ${CONFIG.totalPrompts} PROMPTS`);
   console.log('='.repeat(70));
   console.log(`Configuration:`);
   console.log(`  Total Prompts: ${CONFIG.totalPrompts}`);
@@ -162,7 +166,8 @@ async function runLoadTest() {
 
     // Update metrics
     if (batchResult.success) {
-      metrics.succeeded += batchResult.count;
+      metrics.succeeded += batchResult.succeeded;
+      metrics.failed += batchResult.failed;
       metrics.totalPrompts += batchResult.count;
       // Add duration for each prompt in the batch
       for (let k = 0; k < batchResult.count; k++) {

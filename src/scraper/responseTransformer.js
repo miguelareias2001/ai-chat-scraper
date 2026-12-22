@@ -1,38 +1,25 @@
 /**
  * Normalise Grok's internal modelResponse into this API's response shape
+ *
  * @param {Object} modelResponse - The modelResponse object from Grok
- * @param {Object} extracted - Data extracted from the page (html, markdown)
- * @returns {Object} Normalised result
+ * @returns {Object} Normalised answer
  */
-export function toApiResponse(modelResponse, extracted = {}) {
-  if (!modelResponse) {
-    throw new Error('modelResponse is required');
-  }
-
-  let searchQueries = [];
-  if (Array.isArray(modelResponse.query)) {
-    searchQueries = modelResponse.query;
-  } else if (typeof modelResponse.query === 'string' && modelResponse.query) {
-    searchQueries = [modelResponse.query];
-  }
+export function toApiResponse(modelResponse) {
+  const { message, query, webSearchResults, model } = modelResponse;
 
   return {
-    success: true,
-    result: {
-      text: modelResponse.message || '',
+    // Grok writes its answers in markdown, so both fields carry the same string
+    text: message,
+    markdown: message,
 
-      sources: (modelResponse.webSearchResults || []).map((result, index) => ({
-        position: index + 1,
-        url: result.url || '',
-        label: result.siteName || result.title || 'Unknown',
-        description: result.description || result.preview || ''
-      })),
+    sources: (webSearchResults ?? []).map((result, index) => ({
+      position: index + 1,
+      url: result.url || '',
+      label: result.siteName || result.title || 'Unknown',
+      description: result.description || result.preview || ''
+    })),
 
-      html: extracted.html || '',
-      markdown: extracted.markdown || modelResponse.message || '',
-
-      searchQueries,
-      model: modelResponse.model || 'grok-2'
-    }
+    searchQueries: [query ?? []].flat().filter(Boolean),
+    model: model || null
   };
 }

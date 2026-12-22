@@ -1,439 +1,205 @@
-# Grok Scraper
+# AI Chat Scraper
 
-[![test](https://github.com/miguelareias2001/grok-scraper/actions/workflows/test.yml/badge.svg)](https://github.com/miguelareias2001/grok-scraper/actions/workflows/test.yml)
+[![test](https://github.com/miguelareias2001/ai-chat-scraper/actions/workflows/test.yml/badge.svg)](https://github.com/miguelareias2001/ai-chat-scraper/actions/workflows/test.yml)
 
-A web scraper for Grok (xAI) using Crawlee.dev framework with Patchright. This scraper enables programmatic access to Grok's chatbot capabilities through a REST API.
+A REST API that submits prompts to the web chats of ChatGPT, Gemini and Grok with a real browser, without an account, and returns the answers as structured JSON. Built with [Crawlee](https://crawlee.dev)'s `PlaywrightCrawler`, [Patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright) and Express.
 
-## Features
+## Status
 
-- **Crawlee.dev Framework**: Built on Crawlee's PlaywrightCrawler for reliable web scraping
-- **Patchright Integration**: Uses Patchright (Playwright fork) for enhanced anti-detection
-- **Concurrent Crawling**: Configurable concurrency (max 3 concurrent requests)
-- **REST API**: Simple HTTP interface for submitting prompts
-- **Normalised Output**: Answer as text, HTML and markdown, plus web sources and search queries
+Last checked on 2026-12-22, from a single IP address and with at most 10 prompts per site:
 
-## How It Works
+| Provider | Live result |
+|----------|-------------|
+| `chatgpt` | Answers, including web search with sources |
+| `gemini` | Answers, including web search with sources |
+| `grok` | **Does not answer anonymous visitors.** The page accepts the prompt, then shows a sign-up card. The API reports `Grok asks for an account before answering (sign-up wall)` |
 
-### Crawlee Integration
+The scraper has no login support and does not try to get around sign-up walls or CAPTCHAs. How many prompts in a row each site accepts from one IP address was not measured.
 
-I chose Crawlee's `PlaywrightCrawler` because it handles the messy parts of web scraping - browser management, request queuing, retries, and concurrency control.
+**Terms of use:** all three companies restrict automated access to these pages. Read the terms before pointing this at them, and use the official APIs in production.
 
-The core is in `src/crawler/GrokTemplateCrawler.js`:
+| Company | Terms | Official API |
+|---------|-------|--------------|
+| OpenAI | [Terms of use](https://openai.com/policies/eu-terms-of-use/): no automatic or programmatic extraction of data or output | [OpenAI API](https://platform.openai.com) |
+| Google | [Terms of Service](https://policies.google.com/terms): no automated access that goes against robots.txt, and [Gemini's](https://gemini.google.com/robots.txt) excludes its chat pages | [Gemini API](https://ai.google.dev) |
+| xAI | [Acceptable Use Policy](https://x.ai/legal/acceptable-use-policy): no unauthorized automated access (read in [this archive](https://ai.info/policies/xai/acceptable-use-policy)) | [xAI API](https://x.ai/api) |
 
-```javascript
-const crawler = new PlaywrightCrawler({
-  launchContext: { launcher: chromium, launchOptions: { headless: false } },
-  maxConcurrency: 3,
-  maxRequestRetries: 5,
-  requestHandler: grokRequestHandler
-});
+## How it works
 
-await crawler.addRequests(requests);
-await crawler.run(); // Blocks until all complete
-```
+1. `POST /api/v1/scrape/:provider` validates the prompts and starts one crawl for the request.
+2. Crawlee opens the site in Chrome, one page per prompt, up to 3 at a time.
+3. The provider declines optional cookies if asked, finds the chat input, enters the prompt and submits it. Line breaks go in as Shift+Enter, because a plain Enter would submit half a prompt. Prompts over 500 characters are inserted at once instead of typed.
+4. It waits for the finished answer and maps it to one shape, the same for every provider.
 
-**Why this approach?**
-- Crawlee provides robust request handling and retry logic
-- Built-in concurrency control and request deduplication
-- Automatic browser management and resource cleanup
-- Proven framework used for production scrapers
+How the answer is read depends on the site:
 
-### Request Handler Flow
+- **Grok** sends it as JSON, so it is read from the response of the `/conversations/new` endpoint, with its sources and search queries.
+- **ChatGPT and Gemini** are read from the page. The scraper waits for the site's own mark that the answer is finished and then for the text to stop changing, because the mark can come first. It drops the site's buttons and labels, and converts the HTML to markdown, with code blocks and tables. Selectors rely on markup, never on visible text, so they do not depend on the page's language.
 
-The request handler (`src/crawler/requestHandler.js`) does the actual scraping:
+**Adding a site** takes one file in `src/providers/` with a `url` and an `ask({ page, prompt })`, and a line in `src/providers/index.js`. The queue, retries, proxies, validation and endpoint come with it.
 
-1. **Navigation** - Ensure we're on grok.com
-2. **Input Detection** - Find the input field using multiple strategies (contenteditable div, role-based textbox, textarea fallback)
-3. **Prompt Submission** - Type with human-like random delays (10-40ms per character)
-4. **Response Capture** - Intercept the `/conversations/new` API response
-5. **Parse Response** - Handle both single JSON and streaming formats
-6. **Normalise Data** - Map Grok's internal payload to a stable response shape
+**Why a visible browser?** Chrome runs non-headless with Patchright and `--disable-blink-features=AutomationControlled`, to look like an ordinary browser. The cost is that the machine needs a display.
 
-**Key Decision: API Response Interception**
+### Failures and retries
 
-I intercept API responses instead of parsing the DOM because:
-- UI changes break DOM selectors constantly
-- The internal API is more stable
-- Cleaner data structure from Grok's internal API
-- Faster processing (no DOM traversal)
+| Failure | What happens |
+|---------|--------------|
+| Blocked page load, HTTP error, timeout, no chat input, response without an answer | Retried up to 5 times |
+| Sign-up wall | Fails at once: another attempt cannot answer it |
 
-```javascript
-// Intercept /conversations/new API endpoint
-const response = await page.waitForResponse('**/conversations/new', { timeout: 60000 });
-const responseText = await response.text();
-capturedModelResponse = parseModelResponse(responseText, log);
-```
-
-### Concurrency
-
-Concurrency happens at two levels:
-
-1. **Crawlee Level**: `maxConcurrency: 3` means 3 browser pages work in parallel
-2. **API Level**: Clients can send multiple prompts in a single HTTP request
-
-Each prompt gets a fresh page to avoid state contamination. A single browser instance manages multiple pages efficiently.
-
-### Browser Management Strategy
-
-**Decision**: Non-headless Chrome with anti-detection measures.
-
-**Why?**
-- Grok has strong bot detection
-- Headless mode is more easily detected
-- Single browser instance with multiple pages for efficiency
-
-**Anti-Detection Measures:**
-- `--disable-blink-features=AutomationControlled` flag
-- Human-like typing with random delays (10-40ms per character)
-- Standard Chrome channel (not Chromium)
-
-### Batch vs Individual Writes
-
-The API supports both approaches:
-
-**Individual Writes** (one prompt per HTTP request):
-- Simpler error handling (isolated requests)
-- Higher latency (sequential processing)
-- Used in smoke test for quick validation
-
-**Batch Writes** (multiple prompts per HTTP request):
-- Better throughput (fewer HTTP round trips)
-- Crawlee still processes them concurrently internally
-- Only one browser startup overhead
-- Used in load test for stress testing
-
-```javascript
-// Batch request example
-curl -X POST http://localhost:3000/api/v1/scrape/grok \
-  -H "Content-Type: application/json" \
-  -d '{
-    "prompts": [
-      "Explain quantum computing",
-      "What is the capital of France?"
-    ]
-  }'
-```
-
-## Installation
-
-```bash
-# Install dependencies
-npm install
-
-# Configure environment (optional - defaults work for local dev)
-cp .env.example .env
-```
+- Before each retry, and before the page loads again, the crawler waits an exponential backoff with full jitter: a random delay between 0 and `2s × 2^(retry-1)`, capped at 30s. Jitter keeps parallel pages from retrying in lockstep.
+- A retryable failure retires its Crawlee session. With `PROXY_URLS` set, each session is pinned to one proxy, and pages on different proxies use separate browsers. The retry takes the next proxy in the list.
+- One failed prompt does not discard the others: every prompt gets its own result, in the order it was sent.
+- Each API request crawls with its own in-memory queue, so requests that overlap cannot disturb each other. The limit of 3 pages applies to each request, not to the whole server.
 
 ## Usage
 
-### Starting the Server
+Requires Node.js 22+ and Google Chrome.
 
 ```bash
+npm install
 npm start
 ```
 
-The API will be available at `http://localhost:3000`
-
-### Making Requests
-
-**Batch Request (Multiple Prompts):**
 ```bash
-curl -X POST http://localhost:3000/api/v1/scrape/grok \
+curl -X POST http://localhost:3000/api/v1/scrape/chatgpt \
   -H "Content-Type: application/json" \
-  -d '{
-    "prompts": [
-      "Explain quantum computing in simple terms",
-      "What is the capital of France?"
-    ]
-  }'
+  -d '{"prompts": ["Explain quantum computing in simple terms", "What is the capital of France?"]}'
 ```
 
-**Response (200 OK):**
-```json
-{
-  "success": true,
-  "count": 2,
-  "results": [
-    {
-      "text": "Quantum computing uses quantum bits...",
-      "sources": [
-        {
-          "position": 1,
-          "url": "https://example.com/source1",
-          "label": "Example Source",
-          "description": "Source description"
-        }
-      ],
-      "html": "<div>...</div>",
-      "markdown": "Quantum computing uses...",
-      "searchQueries": ["quantum computing explained"],
-      "model": "grok-2"
-    }
-  ]
-}
-```
-
-## Testing
-
-### Unit Tests
-
-Offline tests for the retry backoff and proxy configuration (no browser, no network):
-
-```bash
-npm test
-```
-
-The tests below run against a live server (`npm start`) and send real prompts to Grok.
-
-### Smoke Test
-
-Quick validation with 10 diverse prompts:
-
-```bash
-npm run smoke-test
-```
-
-Or run directly:
-```bash
-node tests/smoke-test.js
-```
-
-### Load Test
-
-Stress test with 1000 prompts (10 per batch):
-
-```bash
-npm run load-test
-```
-
-Or run directly:
-```bash
-node tests/load-test.js
-```
-
-The load test saves each response to individual files in `storage/` for easy inspection.
-
-### Concurrency Test
-
-Verify parallel request handling:
-
-```bash
-npm run concurrency-test
-```
-
-This sends 3 requests simultaneously. If concurrency works properly, all 3 should complete in ~30 seconds total (vs ~90 seconds if sequential).
-
-## API Reference
+## API
 
 ### POST /api/v1/scrape/:provider
 
-Submit an array of prompts to Grok and receive results.
+`:provider` is `chatgpt`, `gemini` or `grok`.
 
-**Request Body:**
+| Field | Type | Description |
+|-------|------|-------------|
+| `prompts` | string[] | At least one prompt, each up to 10,000 characters and not blank. The whole body can be up to 100 KB. |
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `prompts` | string[] | Yes | Array of prompts to process (each 1-10,000 chars) |
+The request stays open until every prompt has an answer or has run out of retries.
 
-**Response (200 OK):**
+| Status | Meaning |
+|--------|---------|
+| 200 | At least one prompt was answered. Check `failed` and each result's `success`. |
+| 400 | Invalid body or unsupported provider |
+| 502 | No prompt was answered; `results` has the reason for each |
+| 413 | The body is over 100 KB |
+| 500 | Unexpected internal error |
+
+Example of a 200 response (illustrative values):
 
 ```json
 {
   "success": true,
   "count": 2,
+  "succeeded": 1,
+  "failed": 1,
   "results": [
     {
-      "text": "AI response text here...",
+      "success": true,
+      "prompt": "Explain quantum computing in simple terms",
+      "text": "Quantum computing uses...",
+      "markdown": "Quantum computing uses...",
       "sources": [
         {
           "position": 1,
-          "url": "https://example.com/source1",
-          "label": "Example Source",
-          "description": "Source description"
+          "url": "https://example.com/article",
+          "label": "Example",
+          "description": ""
         }
       ],
-      "html": "<div>AI response HTML...</div>",
-      "markdown": "AI response in markdown format...",
-      "searchQueries": ["query"],
-      "model": "grok-2"
+      "searchQueries": [],
+      "model": null
+    },
+    {
+      "success": false,
+      "prompt": "What is the capital of France?",
+      "error": "ChatGPT did not answer within 90s"
     }
   ]
 }
 ```
 
-**Error Response (400 Bad Request):**
+`text` and `markdown` carry the same string, in markdown.
 
-```json
-{
-  "success": false,
-  "error": "Error message describing validation issue"
-}
-```
+What `sources` holds depends on the site:
+
+| | ChatGPT | Gemini | Grok |
+|---|---|---|---|
+| Links in the answer | Full URL | Full URL | – |
+| Citation labels | Name and site, such as `https://nodejs.org`, not the exact page | Name only, `url` is empty | Full URL and description |
+| `searchQueries`, `model` | Empty, `null` | Empty, `null` | When Grok sends them |
+
+A label such as "Node.js +1" stands for several sources and only the first is listed.
 
 ### GET /health
 
-Health check endpoint.
-
-```json
-{
-  "status": "healthy",
-  "timestamp": "2025-01-16T10:00:00.000Z"
-}
-```
-
-## Error Handling
-
-The system handles errors gracefully:
-
-- Failed prompts return error objects in the results array
-- Successful prompts return complete result objects
-- Entire request succeeds even if individual prompts fail
-- Retryable errors trigger Crawlee's retry mechanism (up to 5 retries)
-
-**Retry strategy:**
-- Before each retry the handler waits an exponential backoff with full jitter: a random delay between 0 and `2s × 2^(retry-1)`, capped at 30s (`src/crawler/backoff.js`). Jitter keeps concurrent pages from retrying in lockstep against the same rate limit.
-- A failed attempt retires its Crawlee session. With proxies configured, each session is pinned to one proxy, so the retry goes out through a different IP.
-
-**Retryable Errors:**
-- "Failed to capture modelResponse"
-- "Target page, context or browser has been closed"
-- "Failed to capture API response"
-
-**Error Result Format:**
-```json
-{
-  "success": false,
-  "prompt": "The original prompt text",
-  "error": "Error message describing what went wrong"
-}
-```
+Returns `{ "status": "healthy", "timestamp": "..." }`.
 
 ## Configuration
 
-Environment variables (see `.env.example`):
+Environment variables, also read from `.env` (see `.env.example`):
 
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `PORT` | Server port | `3000` |
-| `NODE_ENV` | Environment | `development` |
+| `NODE_ENV` | Environment name, only logged | `development` |
 | `LOG_LEVEL` | Logging level | `info` |
 | `LOG_FILE` | Log file path | `logs/app.log` |
 | `PROXY_URLS` | Comma-separated proxy URLs (http, https, socks) | none |
 
-**Hardcoded Defaults:**
+Concurrency (3), retries (5) and the time limit per attempt (180s) are set in `src/crawler/scrapePrompts.js`.
 
-| Setting | Value | Notes |
-|---------|-------|-------|
-| `crawler.headless` | `false` | Non-headless for anti-detection |
-| `crawler.maxConcurrency` | `3` | Max concurrent requests |
-| `crawler.maxRequestRetries` | `5` | Retry attempts |
+## Tests
 
-## Project Structure
+| Command | What it does | Sends live prompts |
+|---------|--------------|--------------------|
+| `npm test` | Unit tests: parsing, markdown, providers, API, backoff, proxy configuration. Runs in CI. | No |
+| `npm run test:integration` | The real crawler and headless Chrome against local stand-ins for the three sites: answers read from the page, cookie notices, result order, multi-line and 10,000-character prompts, retries, blocked page loads, sign-up wall, proxy rotation, overlapping requests | No |
+| `npm run smoke-test` | 10 prompts, one by one, through a running server | Yes |
+| `npm run concurrency-test` | 3 simultaneous API requests to a running server | Yes |
+| `npm run load-test` | 1000 prompts in batches of 10; saves the results in `storage/` | Yes |
+
+The last three expect a running server (`PORT`, default 3000) and take the provider as an argument, `chatgpt` by default: `npm run smoke-test -- gemini`.
+
+## Project structure
 
 ```
-grok-scraper/
-├── src/
-│   ├── server.js                   # Express server setup
-│   ├── config/
-│   │   ├── index.js                # Configuration
-│   │   └── proxy.js                # PROXY_URLS parsing
-│   ├── crawler/
-│   │   ├── GrokTemplateCrawler.js  # Crawlee-based crawler
-│   │   ├── backoff.js              # Retry backoff with jitter
-│   │   └── requestHandler.js       # Request handler logic
-│   ├── scraper/
-│   │   └── responseTransformer.js  # Response formatting
-│   ├── routes/
-│   │   └── scrape.js               # Scrape endpoint
-│   ├── middleware/
-│   │   └── errorHandler.js         # Error handling
-│   └── utils/
-│       └── logger.js               # Logging
-├── tests/
-│   ├── unit/                       # Offline unit tests
-│   ├── load-test.js                # Load testing (1000 requests)
-│   ├── smoke-test.js               # Smoke test (10 requests)
-│   └── concurrency-test.js         # Concurrency verification
-├── storage/                        # Test results storage
-└── package.json
+src/
+├── index.js                      # Entry point
+├── server.js                     # Express app and startup
+├── config/
+│   ├── index.js                  # Environment variables
+│   └── proxy.js                  # PROXY_URLS parsing
+├── routes/scrape.js              # Scrape endpoint
+├── crawler/
+│   ├── scrapePrompts.js          # Crawlee setup, one result per prompt
+│   └── backoff.js                # Retry backoff with jitter
+├── providers/
+│   ├── index.js                  # The list of supported sites
+│   ├── chatgpt.js, gemini.js     # Selectors of each site
+│   ├── grok.js                   # Reads the network response
+│   ├── chatInput.js              # Cookie notice, input, typing
+│   └── pageAnswer.js             # Waits for an answer on the page and reads it
+├── scraper/
+│   ├── markdown.js               # HTML to markdown
+│   ├── responseParser.js         # Finds Grok's answer in the JSON stream
+│   └── responseTransformer.js    # Maps it to the API's shape
+├── middleware/errorHandler.js
+└── utils/logger.js
+tests/
+├── unit/                         # Offline, run in CI
+├── integration/                  # Real browser, local stand-ins
+├── fixtures/                     # The stand-in sites
+└── *-test.js                     # Against a live server
 ```
 
-## Performance Characteristics
+## Known limits
 
-| Metric | Typical Value | Notes |
-|--------|---------------|-------|
-| Requests per batch | 1-10 | No hard limit |
-| Concurrent requests | 3 | Configurable via maxConcurrency |
-| Latency per prompt | 30-90s | Depends on Grok response time |
-| Browser mode | Non-headless | Required for anti-detection |
-
-## Architectural Trade-offs
-
-### Crawlee vs Custom Queue
-
-**Chose Crawlee Because:**
-- Proven framework with active maintenance
-- Built-in retry logic and error handling
-- Automatic browser resource management
-- Request deduplication and concurrency control
-
-**Trade-offs:**
-- Synchronous (blocks until complete)
-- Less control than custom implementation
-- Framework overhead
-
-### Non-Headless vs Headless Mode
-
-**Chose Non-Headless Because:**
-- Less bot detection from Grok
-- Better compatibility with anti-bot measures
-- Easier debugging during development
-
-**Trade-offs:**
-- Requires display/display server
-- More resource intensive
-- Cannot run in serverless environments
-
-### Proxy Considerations
-
-**Development Approach:**
-During development, I used residential proxies to handle rate limiting issues with Grok.com.
-
-**Why Proxies Were Needed:**
-- Grok.com tracks IP addresses and aggressively rate limits requests from the same IP
-- Residential proxies distribute requests across multiple IPs to avoid detection
-- Essential for making high-volume requests during testing
-
-**How to enable them:**
-Set `PROXY_URLS` in `.env`. Crawlee's `ProxyConfiguration` rotates through the list and pins each session to one proxy; a failed attempt retires the session so the retry uses another IP. Credentials stay in `.env` and are never written to logs.
-
-## Future Optimizations
-
-This project was built with a **functionality-first approach** - establishing a reliable scraper that can successfully interact with Grok.com. The current implementation is solid and working, but there are several opportunities for further enhancement:
-
-### Potential Improvements
-
-1. **Headless Mode with Enhanced Stealth**
-   - Currently runs non-headless to avoid detection
-   - Could explore headless mode with advanced stealth plugins (e.g., `playwright-extra`, `puppeteer-extra-plugin-stealth`)
-   - Would reduce resource requirements and enable serverless deployment
-
-2. **Browser Fingerprinting Techniques**
-   - Implement more sophisticated fingerprinting countermeasures
-   - Randomize browser characteristics (user agent, screen resolution, timezone, etc.)
-   - Use fingerprinting libraries to appear more like a legitimate user
-
-3. **Optimized Grok.com Interaction**
-   - Refine the input detection and submission strategy
-   - Reduce wait times where possible
-   - Improve error recovery and state management
-
-### Design Philosophy
-
-The current implementation prioritizes reliability, clarity, and maintainability. Establishing a working solution came first; these optimizations are the natural next steps for production deployment.
-
-## Requirements
-
-- Node.js 22+ (unit tests use `node --test` globs)
-- Chrome/Chromium browser (for Patchright)
-
+- The page selectors match the markup of 2026-12-22 and break when a site changes it. The error then says which step failed.
+- In one live ChatGPT answer a link came out without its text. The scraper now waits longer for empty links, but the cause was not confirmed.
+- The Grok answer format could not be checked against the live site, because of the sign-up card.
+- Synchronous API: there is no job queue, so long batches hold the HTTP connection open.
+- No cap on simultaneous API requests, and each one starts its own browser.
+- Proxy rotation is tested with local stand-in proxies, not with commercial ones.

@@ -1,6 +1,8 @@
 import axios from 'axios';
 
-const API_URL = 'http://localhost:3000/api/v1/scrape/grok';
+// Usage: node tests/smoke-test.js [chatgpt|gemini|grok]
+const PROVIDER = process.argv[2] ?? 'chatgpt';
+const API_URL = `http://localhost:${process.env.PORT ?? 3000}/api/v1/scrape/${PROVIDER}`;
 
 // 10 diverse test prompts
 const PROMPTS = [
@@ -44,9 +46,10 @@ async function runSmokeTest() {
         succeeded++;
         console.log(`  [${i + 1}/${PROMPTS.length}] ✓ "${prompt.substring(0, 40)}..."`);
       } catch (error) {
-        results.push({ success: false, error: error.message, index: i });
+        const reason = error.response?.data?.results?.[0]?.error ?? error.message;
+        results.push({ success: false, error: reason, index: i });
         failed++;
-        console.log(`  [${i + 1}/${PROMPTS.length}] ✗ "${prompt.substring(0, 40)}..." - ${error.message}`);
+        console.log(`  [${i + 1}/${PROMPTS.length}] ✗ "${prompt.substring(0, 40)}..." - ${reason}`);
       }
     }
 

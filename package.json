@@ -1,13 +1,14 @@
 {
-  "name": "grok-scraper",
+  "name": "ai-chat-scraper",
   "version": "1.0.0",
-  "description": "Grok web scraper using Crawlee.dev framework",
+  "description": "REST API that asks ChatGPT, Gemini and Grok through their web pages, built on Crawlee and Patchright",
   "main": "src/index.js",
   "type": "module",
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
     "test": "node --test 'tests/unit/*.test.js'",
+    "test:integration": "node --test --test-force-exit 'tests/integration/*.test.js'",
     "smoke-test": "node tests/smoke-test.js",
     "load-test": "node tests/load-test.js",
     "concurrency-test": "node tests/concurrency-test.js"
@@ -19,8 +20,7 @@
     "joi": "^17.12.0",
     "patchright": "^1.49.0",
     "playwright": "^1.57.0",
-    "turndown": "^7.1.2",
-    "uuid": "^9.0.0",
+    "turndown": "^7.2.5",
     "winston": "^3.11.0"
   },
   "devDependencies": {

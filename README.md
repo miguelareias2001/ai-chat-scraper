@@ -6,13 +6,20 @@ A REST API that submits prompts to the web chats of ChatGPT, Gemini and Grok wit
 
 ## Status
 
-Last checked on 2026-12-22, from a single IP address and with at most 10 prompts per site:
+Checked from a single IP address in Portugal, with at most 10 prompts per site: ChatGPT and Gemini on 2026-12-22, Grok on 2026-12-22 and again on 2026-12-29.
 
 | Provider | Live result |
 |----------|-------------|
 | `chatgpt` | Answers, including web search with sources |
 | `gemini` | Answers, including web search with sources |
 | `grok` | **Does not answer anonymous visitors.** The page accepts the prompt, then shows a sign-up card. The API reports `Grok asks for an account before answering (sign-up wall)` |
+
+What the Grok check on 2026-12-29 found:
+
+- The wall comes before the first answer. The page shows the card without sending the prompt to its conversation endpoint.
+- It is not a usage limit. In the page's own code, the check that runs before a prompt is sent returns `sign-up` for any visitor without a signed-in user, before it looks at anything else.
+- It is the same through the home page and through a `grok.com/?q=` link, and in a second browser that does not use this scraper. `x.com/i/grok` redirects to a login page.
+- Not checked: other countries. That code has no country condition, but Grok could serve different code elsewhere.
 
 The scraper has no login support and does not try to get around sign-up walls or CAPTCHAs. How many prompts in a row each site accepts from one IP address was not measured.
 
